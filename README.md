@@ -1,9 +1,9 @@
-# FirstFPS
+# FPSDemo
 
-**基于 Unity 2022 LTS + Photon PUN 2 的多人第一人称射击原型**  
-*A multiplayer first-person shooter prototype built with Unity 2022 LTS and Photon PUN 2*
+**基于 Unity 2022 LTS + Photon PUN 2 的多人第一人称射击项目**  
+*A multiplayer first-person shooter built with Unity 2022 LTS and Photon PUN 2*
 
-[功能](#功能--features) · [演示](#演示--demo) · [技术实现](#技术实现--engineering-highlights) · [架构](#架构--architecture) · [运行](#运行--getting-started)
+[演示](#演示--demo) · [功能](#功能--features) · [技术难点](#技术难点--technical-challenges) · [架构](#架构--architecture) · [打开项目](#打开项目--getting-started) · [待改进](#待改进--known-issues--roadmap)
 
 ![Unity](https://img.shields.io/badge/Unity-2022.3.62f2c1-000000?logo=unity&logoColor=white)
 ![Photon PUN 2](https://img.shields.io/badge/Photon-PUN%202-0B5FFF)
@@ -29,21 +29,18 @@
 
 ## 功能 / Features
 
-- **联机房间 / Online rooms** — Photon 大厅房间列表、创建或加入房间、随机出生点重生。
-- **第一人称移动 / FPS locomotion** — 鼠标视角、行走、冲刺、跳跃，以及地面与空中的差异化加速度。
-- **枪械 / Gunplay** — 射线检测射击、弹匣与备弹、自动/手动换弹、后坐力与回正、命中粒子与音效。
-- **武器切换 / Weapon switching** — AK、手枪、近战刀，数字键或滚轮切换，第三人称模型通过 RPC 同步。
-- **生命与重生 / Health & respawn** — `[PunRPC]` 伤害结算、血条 UI、阵亡后自动重生并累计死亡数。
-- **计分板 / Leaderboard** — 按住 `Tab` 显示，按分数排序，展示击杀/死亡。
-- **音效同步 / Synced SFX** — 脚步与枪声通过 RPC 广播，随机 pitch/volume 避免重复感。
+- 通过 Photon PUN 连接大厅、浏览房间，并加入或创建房间
+- 第一人称视角、鼠标视角控制、移动、冲刺和跳跃
+- 枪械射击、弹药与换弹、后坐力、命中效果及音效
+- 多种武器切换，以及近战武器攻击动画
+- 多人玩家名称、生命值、击杀/死亡数据和得分排行榜
 
-## 技术实现 / Engineering Highlights
+## 技术难点 / Technical challenges
 
-- **网络生命周期**：`RoomList` 负责 `ConnectUsingSettings → JoinLobby → OnRoomListUpdate`，`RoomManager` 负责 `JoinOrCreateRoom → OnJoinedRoom → PhotonNetwork.Instantiate`，客户端无需关心底层状态机。
-- **状态同步**：伤害、昵称、第三人称武器、脚步与枪声全部走 `PhotonView` + `[PunRPC]`；击杀/死亡写入 `Player.CustomProperties`，分数使用 PUN 内置 `AddScore`，排行榜读 `PhotonNetwork.PlayerList` 后按分数降序排列。
-- **武器手感**：`Physics.Raycast` 命中判定 → 命中点网络实例化粒子 → `SmoothDamp` 驱动的后坐力位移与回正；换弹由 `Animation` 片段驱动，弹药 UI 与状态机保持同步。
-- **移动控制**：Rigidbody + `ForceMode.VelocityChange`，地面/空中两套速度上限与空气控制系数，移动状态切换手部行走/待机动画。
-- **表现细节**：武器 `Sway` 摆动、名称牌 `LookAt(Camera.main)` 始终朝向玩家；脚步音效由 `SendAnimationToSFX` 在动画事件中触发并经 RPC 广播。
+- **房间与玩家状态同步**：`RoomList` 维护 Photon 推送的 `RoomInfo` 增量更新（新增、变更、移除），统一重绘房间列表；玩家昵称通过 `RPC(AllBuffered)` 广播，保证中途加入的客户端也能正确显示已有玩家名称。
+- **命中判定与伤害结算**：射击在本地用 `Physics.Raycast` 判定命中点与目标，命中特效通过 `PhotonNetwork.Instantiate` 同步到所有客户端；伤害通过 `PhotonView.RPC("TakeDamage", RpcTarget.All)` 广播，使各端的血条、血量文本和死亡表现保持一致。
+- **击杀与排行榜数据**：击杀/死亡数写入 Photon `CustomProperties`，排行榜按 `Player.GetScore()` 排序后每秒从 `PlayerList` 重建，实时反映多人对局中的名次变化。
+- **武器表现与射速控制**：用 `nextFire` 做射速节流，弹匣与备弹分离；后坐力通过 `SmoothDamp` 驱动枪模位移并按 `recoverLength` 回弹；切换武器、开火与换弹通过动画播放状态互斥，避免动作叠加。
 
 ## 架构 / Architecture
 
@@ -79,54 +76,62 @@ flowchart LR
 | `knivecontroller` | 近战攻击 | 左右手动画 + 冷却 |
 | `Sway` / `FaceObjectToCamera` | 表现细节 | 武器摆动、名称牌朝向相机 |
 
-## 操作 / Controls
+## 开发环境 / Environment
+
+- Unity **2022.3.62f2c1**
+- Photon Unity Networking (PUN)，已包含在 `Assets/Photon/` 中
+
+## 打开项目 / Getting started
+
+1. 安装 Unity Hub 和 Unity 2022.3.62f2c1。
+2. 在 Unity Hub 中选择 **Add project from disk**，打开本仓库目录。
+3. 等待 Unity 导入资源，然后打开 `Assets/Scenes/SampleScene.unity`。
+4. 点击 **Play** 运行。该场景已配置为项目的启动场景。
+
+## Photon 联机配置 / Photon setup
+
+项目使用 Photon PUN 的 Photon Cloud 联机。运行前请在 Photon Dashboard 创建或选择 Realtime 应用，并在 Unity 中通过 **Window > Photon Unity Networking** 配置该应用的 App ID。不要将个人凭据或仅供个人使用的 App ID 提交到公开仓库。
+
+进入游戏后，可在房间界面选择已有房间，或输入房间名创建/加入房间。多个客户端使用同一个 Photon 应用配置即可互相连接。
+
+## 默认操作 / Controls
 
 | 操作 Action | 按键 Key |
 | --- | --- |
 | 移动 Move | `W` `A` `S` `D` |
-| 视角 Look | 鼠标 Mouse |
+| 视角 Look | 鼠标移动 Mouse |
 | 跳跃 Jump | `Space` |
 | 冲刺 Sprint | `Left Shift` |
 | 射击 Fire | 鼠标左键 LMB |
 | 换弹 Reload | `R` |
-| 切换武器 Switch weapon | `1` / `2` / `3` 或滚轮 |
-| 近战 Melee | 鼠标左键 / 右键 |
-| 计分板 Leaderboard | 按住 `Tab` |
-
-## 运行 / Getting started
-
-1. 安装 Unity Hub 与 **Unity 2022.3.62f2c1**。
-2. 在 Unity Hub 中选择 **Add project from disk** 打开本仓库目录。
-3. 等待资源导入完成，打开 `Assets/Scenes/SampleScene.unity`。
-4. 点击 **Play**。该场景已配置为启动场景。
-
-### Photon 配置 / Photon setup
-
-项目使用 Photon PUN 的 Photon Cloud。运行前请在 [Photon Dashboard](https://dashboard.photonengine.com/) 创建 Realtime 应用，并在 Unity 中通过 **Window > Photon Unity Networking** 填入自己的 App ID。**不要将个人凭据或仅供个人使用的 App ID 提交到公开仓库。**
-
-进入游戏后，可在房间界面选择已有房间，或输入房间名创建/加入房间；多个客户端使用同一个 Photon 应用即可互相连接。
+| 切换武器 Switch weapon | `1` / `2` / `3` 或鼠标滚轮 |
+| 近战攻击 Melee | 鼠标左键 / 右键 |
+| 显示排行榜 Leaderboard | 按住 `Tab` |
 
 ## 项目结构 / Project structure
 
 ```text
 Assets/
-├── Scenes/                 # SampleScene 启动场景
-├── Scripts/                # 移动、武器、玩家、房间、排行榜逻辑
-├── Photon/                 # Photon PUN 2 及示例资源
-├── SFX/                    # 音效
-├── source/                 # 武器模型与动画
-└── textures/               # 贴图
-docs/media/                 # README 演示截图与录屏
+├── Scenes/                 # 游戏场景
+├── Scripts/                # 移动、武器、玩家、房间和排行榜逻辑
+├── Photon/                 # Photon PUN 及其示例资源
+├── SFX/                    # 游戏音效
+└── source/                 # 武器模型和动画等资源
+docs/media/                 # README 演示截图、GIF 与录屏
 Packages/                   # Unity 包依赖清单
 ProjectSettings/            # Unity 项目设置
 ```
 
+## 待改进 / Known issues & roadmap
+
+- 命中判定目前由客户端发起：高延迟下可能出现“打中了但对方没掉血”，下一步改为 MasterClient 或服务器侧命中判定，客户端只负责表现与预测。
+- 伤害通过 `RpcTarget.All` 广播，击杀计数也在射击端本地累加；后续应把结算收敛到单一权威端，避免多端重复计算。
+- 房间列表更新时整表销毁重建，房间数量多时会产生 GC 峰值，可改为对象池或增量更新。
+- 排行榜每秒无条件刷新并直接修改文本，可改为事件驱动，只在分数变化时更新。
+- Photon SDK、音频与模型资源未使用 Git LFS，仓库体积较大，克隆较慢。
+- UI 仍为原型占位级别：HUD 的弹药与血量文本贴近屏幕边缘，部分分辨率下会被裁切。
+- `Assets/Photon/PhotonUnityNetworking/Resources/PhotonServerSettings.asset` 保留了一个可用的示例 App ID，公开部署前请替换为自己的配置。
+
 ## 第三方资源 / Third-party assets
 
-仓库还包含 Photon PUN 2、TextMesh Pro、Cartoon FX Remaster、Kino Bloom、Toony Colors Pro 等第三方资源，使用时请遵守各自随附的许可证与使用条款。
-
-## 已知限制 / Known limitations
-
-- UI 为原型占位级别；HUD 的弹药/血量文本贴近屏幕边缘，在部分分辨率下会被裁切。
-- `Assets/Photon/PhotonUnityNetworking/Resources/PhotonServerSettings.asset` 保留了一个可用的示例 App ID，公开部署前请替换为自己的配置。
-- 目前没有自动化测试与 CI 构建流程。
+仓库还包含 Photon、TextMesh Pro、Cartoon FX 等第三方资源；请在使用、修改或再分发这些资源时遵守各自随附的许可证和使用条款。
