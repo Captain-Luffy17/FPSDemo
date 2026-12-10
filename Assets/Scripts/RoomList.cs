@@ -31,6 +31,19 @@ public class RoomList : MonoBehaviourPunCallbacks
     
     IEnumerator Start()
     {
+        if (PhotonNetwork.OfflineMode)
+        {
+            // 单机演示模式：跳过大厅，直接进本地房间
+            roomManagerGameObject.SetActive(true);
+            yield return null;
+
+            PhotonNetwork.JoinOrCreateRoom("local-demo", null, null);
+            yield return null;
+
+            gameObject.SetActive(false);
+            yield break;
+        }
+
         if(PhotonNetwork.InRoom)
         {
             PhotonNetwork.LeaveRoom();

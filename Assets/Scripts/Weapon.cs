@@ -116,6 +116,21 @@ public class Weapon : MonoBehaviour
         if (Physics.Raycast(ray.origin, ray.direction, out hit, 100f))
         {
             PhotonNetwork.Instantiate(hitVFX.name, hit.point, Quaternion.identity);
+
+            var enemy = hit.collider.GetComponentInParent<AIEnemyController>();
+            if (enemy != null && !enemy.IsDead)
+            {
+                if (damage >= enemy.Health)
+                {
+                    RoomManager.instance.kills++;
+                    RoomManager.instance.SetHashes();
+                    PhotonNetwork.LocalPlayer.AddScore(20);
+                }
+
+                enemy.photonView.RPC("TakeDamage", RpcTarget.All, damage);
+                return;
+            }
+
             if (hit.transform.gameObject.GetComponent<Health>())
             {
                 if (damage >= hit.transform.gameObject.GetComponent<Health>().health)

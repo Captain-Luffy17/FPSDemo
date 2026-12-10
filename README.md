@@ -34,6 +34,7 @@
 - 枪械射击、弹药与换弹、后坐力、命中效果及音效
 - 多种武器切换，以及近战武器攻击动画
 - 多人玩家名称、生命值、击杀/死亡数据和得分排行榜
+- AI 敌人：MasterClient 权威生成与同步，LLM（DeepSeek）给出高层战术意图，本地状态机兜底，没有 API 也能打
 
 ## 技术难点 / Technical challenges
 
@@ -41,6 +42,36 @@
 - **命中判定与伤害结算**：射击在本地用 `Physics.Raycast` 判定命中点与目标，命中特效通过 `PhotonNetwork.Instantiate` 同步到所有客户端；伤害通过 `PhotonView.RPC("TakeDamage", RpcTarget.All)` 广播，使各端的血条、血量文本和死亡表现保持一致。
 - **击杀与排行榜数据**：击杀/死亡数写入 Photon `CustomProperties`，排行榜按 `Player.GetScore()` 排序后每秒从 `PlayerList` 重建，实时反映多人对局中的名次变化。
 - **武器表现与射速控制**：用 `nextFire` 做射速节流，弹匣与备弹分离；后坐力通过 `SmoothDamp` 驱动枪模位移并按 `recoverLength` 回弹；切换武器、开火与换弹通过动画播放状态互斥，避免动作叠加。
+
+## AI 敌人 / AI enemies
+
+```mermaid
+flowchart LR
+    A[AIDirector<br/>MasterClient] -->|每 2.5s 轮询| B[LlmBrain<br/>DeepSeek chat/completions]
+    B -->|JSON 高层意图| A
+    A -->|ApplyIntent| C[AIEnemyController<br/>本地执行器]
+    D[LocalBrain<br/>状态机] -->|超时 / 401 / 非法动作| C
+    C -->|PhotonView · IPunObservable| E[其他客户端]
+```
+
+**决策链路 / Decision pipeline**
+
+1. `AIDirector` 在 MasterClient 上生成 AI，并轮流为某个 AI 组装战场快照（自身血量与状态、可见玩家、掩体距离）。
+2. `LlmBrain` 请求 DeepSeek（OpenAI 兼容 `/chat/completions`），要求输出**结构化 JSON 意图**：
+   `{"action":"Flank","target":"player-1","speech":"从侧翼包抄！"}`
+3. 意图只决定「去哪 / 打谁 / 压制还是撤退」，寻路、瞄准、点射全部由本地执行器完成，因此不受网络延迟影响。
+4. 请求超时、鉴权失败、返回非法动作时自动回退 `LocalBrain`（巡逻 → 逼近 → 交火 → 残血撤退），AI 不会变成木头人。
+5. 名字变**琥珀色**表示该 AI 当前由 LLM 驱动；`speech` 会显示在头顶 4 秒，同时写入 Console。
+
+**同步与权威 / Authority & sync**
+
+- 只有 MasterClient 跑 AI 逻辑，位置 / 朝向 / 血量 / 状态通过 `IPunObservable` 序列化，客户端做插值。
+- 伤害统一走 `PhotonView.RPC("TakeDamage", RpcTarget.All)`，由权威端结算；死亡后 MasterClient 销毁并在 3 秒后补位。
+- `OnMasterClientSwitched` 时新 Master 自动 `TransferOwnership` 接管，AI 不会因为主机离开而卡死。
+
+**预制体 / Prefab**
+
+`Assets/resources/AIEnemy.prefab` 由 `Tools > FPS > AI > Rebuild AI Enemy Prefab` 生成（含 Rigidbody、胶囊碰撞、PhotonView、名称/台词 TMP、枪口点），可随时重建。
 
 ## 架构 / Architecture
 
@@ -113,7 +144,12 @@ flowchart LR
 ```text
 Assets/
 ├── Scenes/                 # 游戏场景
-├── Scripts/                # 移动、武器、玩家、房间和排行榜逻辑
+├── Scripts/                # 玩家、武器、房间、排行榜逻辑
+│   ├── AI/                 # AIDirector / AIEnemyController / LlmBrain / LocalBrain
+│   ├── Config/             # GameSecrets（本地密钥加载）
+│   ├── Editor/             # AI 预制体生成工具
+│   └── ...
+├── Resources/              # Player / AIEnemy 预制体，Secrets.local.example.json
 ├── Photon/                 # Photon PUN 及其示例资源
 ├── SFX/                    # 游戏音效
 └── source/                 # 武器模型和动画等资源
@@ -130,7 +166,20 @@ ProjectSettings/            # Unity 项目设置
 - 排行榜每秒无条件刷新并直接修改文本，可改为事件驱动，只在分数变化时更新。
 - Photon SDK、音频与模型资源未使用 Git LFS，仓库体积较大，克隆较慢。
 - UI 仍为原型占位级别：HUD 的弹药与血量文本贴近屏幕边缘，部分分辨率下会被裁切。
-- `Assets/Photon/PhotonUnityNetworking/Resources/PhotonServerSettings.asset` 保留了一个可用的示例 App ID，公开部署前请替换为自己的配置。
+- `Assets/Photon/PhotonUnityNetworking/Resources/PhotonServerSettings.asset` 里的 App ID 已清空，本地运行时由 `Secrets.local.json` 注入；忘记配置会直接报错提示。
+- AI 只用到高层意图，还没有做「听觉感知 / 队友协同 / 掩体寻路」；`LocalBrain` 的移动也是直线避障，复杂关卡需要接 NavMesh。
+
+## 敏感信息 / Secrets
+
+Photon App ID 与 AI API Key 都不再写进仓库（`PhotonServerSettings.asset` 里已清空）：
+
+1. 复制 `Assets/Resources/Secrets.local.example.json` 为 `Assets/Resources/Secrets.local.json`（该文件已被 `.gitignore` 忽略）。
+2. 填入 `photon.appId` 与 `ai.apiKey`（DeepSeek 的 Key）。
+3. 也可以用环境变量 `PHOTON_APP_ID` / `AI_API_KEY`，优先级高于文件。
+
+`offlineMode: true` 时会跳过 Photon 大厅、直接开本地房间，**不需要联网也不需要 Photon App ID** 就能单独试玩 AI；要联机时改成 `false` 并填 App ID。
+
+> 历史提交里曾经包含过一个 Photon App ID，该提交已被重写清除；仍在别处克隆过仓库的话建议直接删掉重新克隆，并在 Photon Dashboard 重置 App ID。
 
 ## 第三方资源 / Third-party assets
 
