@@ -111,6 +111,11 @@ flowchart LR
 
 `Assets/resources/AIEnemy.prefab` 由 `Tools > FPS > AI > Rebuild AI Enemy Prefab` 生成（含 Rigidbody、胶囊碰撞、PhotonView、名称/台词 TMP、枪口点），可随时重建。
 
+**相关项目 / Related project**
+
+把 Unity 编辑器本身包装成 LLM 可调用工具（MCP + function calling + 离线评测）的部分已拆分为独立仓库：
+[Captain-Luffy17/unity-tool-agent](https://github.com/Captain-Luffy17/unity-tool-agent)。
+
 ## 架构 / Architecture
 
 ```mermaid
