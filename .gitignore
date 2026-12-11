@@ -145,3 +145,6 @@ Assets/Resources/Secrets.local.json.meta
 !Tests/**/*.csproj
 Tests/**/bin/
 Tests/**/obj/
+
+# python cache for the agent tooling
+Tools/unity-agent/**/__pycache__/
