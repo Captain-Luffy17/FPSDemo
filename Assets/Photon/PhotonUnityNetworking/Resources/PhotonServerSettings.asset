@@ -45,6 +45,8 @@ MonoBehaviour:
   - setTPWeapon
   - PlayFootStepRPC
   - PlayGunShotRPC
+  - DieFx
+  - FireFx
   DisableAutoOpenWizard: 1
   ShowSettings: 0
   DevRegionSetOnce: 0

@@ -35,6 +35,12 @@ public class AIDirector : MonoBehaviourPunCallbacks
         get { return brain != null && brain.IsConfigured; }
     }
 
+    /// <summary>调试/监控用：LLM 客户端的统计信息。</summary>
+    public LlmBrain Brain
+    {
+        get { return brain; }
+    }
+
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void Bootstrap()
     {

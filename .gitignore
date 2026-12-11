@@ -140,3 +140,8 @@ crashlytics-build.properties
 # Local secrets: Photon App ID / AI API key (never commit)
 Assets/Resources/Secrets.local.json
 Assets/Resources/Secrets.local.json.meta
+
+# Standalone test projects outside Assets (see Tests/)
+!Tests/**/*.csproj
+Tests/**/bin/
+Tests/**/obj/

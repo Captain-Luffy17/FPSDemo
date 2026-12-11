@@ -1,24 +1,31 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Networking;
 
 /// <summary>
 /// DeepSeek（OpenAI 兼容）客户端：把战场快照发给 LLM，拿回一个高层意图。
-/// 只做"意图"，不做移动/射击；任何失败都返回 null，调用方自动回退到 LocalBrain。
+/// 只做"意图"，不做移动/射击；输出经过三层校验，可修复的带提示重试一次，
+/// 连续失败会触发熔断，调用方自动回退到 LocalBrain。
 /// </summary>
 public class LlmBrain : MonoBehaviour
 {
+    public const int MaxAttempts = 2;
+
     private const string SystemPrompt =
         "你是 FPS 游戏《FPSDemo》里敌方 AI 小队的战术大脑。你会收到一份战场快照 JSON，" +
         "请为快照中的 self 这个 AI 选择下一步的高层意图。\n" +
         "规则：\n" +
         "1. action 只能从 allowedActions 里选一个。\n" +
-        "2. target 必须是快照中存在的 id（enemies 里的玩家 id，或 covers 里的掩体 id）；没有合适目标就填空字符串。\n" +
-        "3. 低血量优先 Retreat 到掩体，距离远用 Advance，近距离交火用 FocusFire 或 Flank。\n" +
+        "2. target 必须是快照中存在的 id；Advance / Flank / FocusFire 必须指定可见的玩家，" +
+        "没有合适目标就用 Patrol / Hold。\n" +
+        "3. 低血量优先 Retreat，距离远用 Advance，近距离交火用 FocusFire 或 Flank。\n" +
         "4. speech 是一句不超过 24 个字的中文战术短句，可以带点角色个性。\n" +
-        "5. 只输出一个 JSON 对象，形如 {\"action\":\"Advance\",\"target\":\"player-1\",\"speech\":\"压制他！\"}，" +
+        "5. lastOutcome / history 是你之前指令的执行结果（[LLM] 表示你下达的，[本地] 表示兜底逻辑下达的）。" +
+        "必须据此修正：上一轮 Flank 被阻挡就换一侧或先 Hold 压制；FocusFire 一枪未中就拉近距离。\n" +
+        "6. 只输出一个 JSON 对象，形如 {\"action\":\"Advance\",\"target\":\"player-1\",\"speech\":\"压制他！\"}，" +
         "不要输出 Markdown、注释或任何其他文字。";
 
     [Serializable]
@@ -60,10 +67,23 @@ public class LlmBrain : MonoBehaviour
     private bool busy;
     private float lastRequestAt = -999f;
     private float lastErrorLogAt = -999f;
+    private readonly LlmRetryPolicy policy = new LlmRetryPolicy(MaxAttempts);
 
     public string LastError { get; private set; }
     public int SuccessCount { get; private set; }
     public int FailureCount { get; private set; }
+    public int RepairAttempts { get; private set; }
+    public int RepairedCount { get; private set; }
+
+    public bool IsCircuitOpen
+    {
+        get { return policy.IsCircuitOpen(Time.unscaledTime); }
+    }
+
+    public int ConsecutiveFailures
+    {
+        get { return policy.ConsecutiveFailures; }
+    }
 
     public bool IsConfigured
     {
@@ -74,7 +94,10 @@ public class LlmBrain : MonoBehaviour
     {
         get
         {
-            return IsConfigured && !busy && Time.unscaledTime - lastRequestAt >= Mathf.Max(0.2f, config.minRequestInterval);
+            return IsConfigured
+                   && !busy
+                   && !IsCircuitOpen
+                   && Time.unscaledTime - lastRequestAt >= Mathf.Max(0.2f, config.minRequestInterval);
         }
     }
 
@@ -107,60 +130,118 @@ public class LlmBrain : MonoBehaviour
 
     private IEnumerator RequestRoutine(AIContext context, Action<AIIntent> onReply)
     {
-        AIIntent result = default(AIIntent);
+        AIIntent accepted = default(AIIntent);
+        string repairHint = null;
+
+        for (int attempt = 1; attempt <= policy.MaxAttempts; attempt++)
+        {
+            if (IsCircuitOpen)
+            {
+                RecordFailure("熔断中，跳过请求");
+                break;
+            }
+
+            string raw = null;
+            string transportError = null;
+
+            using (var www = CreateRequest(BuildBody(context, repairHint)))
+            {
+                yield return www.SendWebRequest();
+
+                if (www.result != UnityWebRequest.Result.Success)
+                {
+                    transportError = "请求失败 " + www.responseCode + " " + www.error;
+                }
+                else
+                {
+                    raw = www.downloadHandler.text;
+                }
+            }
+
+            if (transportError != null)
+            {
+                RecordFailure(transportError);
+                break;
+            }
+
+            var reply = ParseReply(raw);
+            var validation = AIIntentValidator.Validate(reply, context, Time.time, out accepted);
+
+            if (validation.IsOk)
+            {
+                if (attempt > 1) RepairedCount++;
+                policy.OnSuccess();
+                SuccessCount++;
+                break;
+            }
+
+            if (!policy.ShouldRetry(validation.status, attempt - 1))
+            {
+                RecordFailure(validation.status == ValidationStatus.Fatal
+                    ? validation.reason + " | " + Shorten(raw, 160)
+                    : validation.reason);
+                accepted = default(AIIntent);
+                break;
+            }
+
+            RepairAttempts++;
+            repairHint = AIIntentValidator.BuildRepairHint(validation, context);
+            Debug.Log("[AI] LLM 输出不合法（" + validation.reason + "），带修正提示重试一次。");
+        }
+
+        busy = false;
+        if (onReply != null) onReply(accepted);
+    }
+
+    private UnityWebRequest CreateRequest(string body)
+    {
+        var www = new UnityWebRequest(BuildEndpoint(config.baseUrl), UnityWebRequest.kHttpVerbPOST);
+        www.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(body));
+        www.downloadHandler = new DownloadHandlerBuffer();
+        www.SetRequestHeader("Content-Type", "application/json");
+        www.SetRequestHeader("Authorization", "Bearer " + config.apiKey);
+        www.timeout = Mathf.Max(3, config.timeoutSeconds);
+        return www;
+    }
+
+    private string BuildBody(AIContext context, string repairHint)
+    {
+        var messages = new List<ChatMessage>(3)
+        {
+            new ChatMessage { role = "system", content = SystemPrompt },
+            new ChatMessage { role = "user", content = JsonUtility.ToJson(context) },
+        };
+
+        if (!string.IsNullOrEmpty(repairHint))
+        {
+            messages.Add(new ChatMessage { role = "user", content = repairHint });
+        }
 
         var request = new ChatRequest
         {
             model = string.IsNullOrEmpty(config.model) ? "deepseek-chat" : config.model,
-            messages = new[]
-            {
-                new ChatMessage { role = "system", content = SystemPrompt },
-                new ChatMessage { role = "user", content = JsonUtility.ToJson(context) },
-            },
+            messages = messages.ToArray(),
             temperature = Mathf.Clamp(config.temperature, 0f, 1.5f),
             max_tokens = 220,
             response_format = new ResponseFormat { type = "json_object" },
         };
 
-        var url = BuildEndpoint(config.baseUrl);
-        var body = Encoding.UTF8.GetBytes(JsonUtility.ToJson(request));
-
-        using (var www = new UnityWebRequest(url, UnityWebRequest.kHttpVerbPOST))
-        {
-            www.uploadHandler = new UploadHandlerRaw(body);
-            www.downloadHandler = new DownloadHandlerBuffer();
-            www.SetRequestHeader("Content-Type", "application/json");
-            www.SetRequestHeader("Authorization", "Bearer " + config.apiKey);
-            www.timeout = Mathf.Max(3, config.timeoutSeconds);
-
-            yield return www.SendWebRequest();
-
-            if (www.result != UnityWebRequest.Result.Success)
-            {
-                Fail("请求失败 " + www.responseCode + " " + www.error);
-            }
-            else
-            {
-                var reply = ParseReply(www.downloadHandler.text);
-                if (reply != null && TryBuildIntent(reply, out result))
-                {
-                    SuccessCount++;
-                }
-                else
-                {
-                    Fail("回复无法解析为合法意图：" + Shorten(www.downloadHandler.text, 200));
-                }
-            }
-        }
-
-        busy = false;
-        if (onReply != null) onReply(result);
+        return JsonUtility.ToJson(request);
     }
 
-    private void Fail(string reason)
+    private void RecordFailure(string reason)
     {
         FailureCount++;
         LastError = reason;
+
+        if (policy.OnFailure(Time.unscaledTime))
+        {
+            lastErrorLogAt = Time.unscaledTime;
+            Debug.LogWarning("[AI] LLM 连续失败，熔断 " + policy.CooldownSeconds +
+                             " 秒，期间全部走本地状态机。原因：" + reason);
+            return;
+        }
+
         if (Time.unscaledTime - lastErrorLogAt > 15f)
         {
             lastErrorLogAt = Time.unscaledTime;
@@ -176,42 +257,44 @@ public class LlmBrain : MonoBehaviour
 
     private static LlmReply ParseReply(string raw)
     {
-        var response = JsonUtility.FromJson<ChatResponse>(raw);
-        if (response == null || response.choices == null || response.choices.Length == 0) return null;
+        if (string.IsNullOrEmpty(raw)) return null;
 
-        var content = response.choices[0].message != null ? response.choices[0].message.content : null;
-        if (string.IsNullOrEmpty(content)) return null;
-
-        content = content.Trim();
-        if (content.StartsWith("```"))
+        ChatResponse response;
+        try
         {
-            var firstNewline = content.IndexOf('\n');
-            if (firstNewline >= 0) content = content.Substring(firstNewline + 1);
-            var lastFence = content.LastIndexOf("```", StringComparison.Ordinal);
-            if (lastFence >= 0) content = content.Substring(0, lastFence);
+            response = JsonUtility.FromJson<ChatResponse>(raw);
+        }
+        catch (Exception)
+        {
+            return null;
         }
 
-        return JsonUtility.FromJson<LlmReply>(content.Trim());
+        if (response == null || response.choices == null || response.choices.Length == 0) return null;
+
+        var message = response.choices[0].message;
+        var content = message != null ? message.content : null;
+        if (string.IsNullOrEmpty(content)) return null;
+
+        var json = ExtractJsonObject(content);
+        if (json == null) return null;
+
+        try
+        {
+            return JsonUtility.FromJson<LlmReply>(json);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
-    private static bool TryBuildIntent(LlmReply reply, out AIIntent intent)
+    /// <summary>从可能带 Markdown 包裹或前后缀说明的文本里抠出第一个完整的 JSON 对象。</summary>
+    private static string ExtractJsonObject(string text)
     {
-        intent = default(AIIntent);
-        if (reply == null || string.IsNullOrEmpty(reply.action)) return false;
-
-        AIAction action;
-        if (!Enum.TryParse(reply.action, true, out action)) return false;
-        if (action == AIAction.None) return false;
-
-        intent = new AIIntent
-        {
-            action = action,
-            targetId = reply.target,
-            speech = reply.speech,
-            fromLlm = true,
-            expiresAt = Time.time + 4f,
-        };
-        return true;
+        var start = text.IndexOf('{');
+        var end = text.LastIndexOf('}');
+        if (start < 0 || end <= start) return null;
+        return text.Substring(start, end - start + 1);
     }
 
     private static string Shorten(string text, int max)

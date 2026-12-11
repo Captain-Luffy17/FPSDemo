@@ -56,12 +56,50 @@ flowchart LR
 
 **决策链路 / Decision pipeline**
 
-1. `AIDirector` 在 MasterClient 上生成 AI，并轮流为某个 AI 组装战场快照（自身血量与状态、可见玩家、掩体距离）。
+1. `AIDirector` 在 MasterClient 上生成 AI，并轮流为某个 AI 组装战场快照（自身血量与状态、可见玩家、掩体距离、**上一轮执行结果**）。
 2. `LlmBrain` 请求 DeepSeek（OpenAI 兼容 `/chat/completions`），要求输出**结构化 JSON 意图**：
    `{"action":"Flank","target":"player-1","speech":"从侧翼包抄！"}`
 3. 意图只决定「去哪 / 打谁 / 压制还是撤退」，寻路、瞄准、点射全部由本地执行器完成，因此不受网络延迟影响。
 4. 请求超时、鉴权失败、返回非法动作时自动回退 `LocalBrain`（巡逻 → 逼近 → 交火 → 残血撤退），AI 不会变成木头人。
 5. 名字变**琥珀色**表示该 AI 当前由 LLM 驱动；`speech` 会显示在头顶 4 秒，同时写入 Console。
+
+### 决策闭环 / Closed loop
+
+`AIIntentTracker` 在每次意图下达时记录起点（距离、血量），2.5 秒后自动判定结果并写入 4 条滚动历史，随快照一起回灌给模型：
+
+```json
+{
+  "self": "AI-02", "hp": 88, "state": "Attack",
+  "lastAction": "Flank -> player-1",
+  "lastOutcome": "[LLM] Flank->player-1 : 被阻挡/未前进 (0.2m) (距 12.0->11.8m, HP 100->88)",
+  "history": ["[本地] FocusFire->player-1 : 命中 8 点 ...", "..."],
+  "enemies": [ ... ], "covers": [ ... ]
+}
+```
+
+判定规则：`FocusFire/Hold` 看是否造成伤害，`Advance/Flank` 看距离是否缩短，`Retreat` 看是否拉开距离或未受伤，目标丢失 / 被新指令取代会单独记录。
+于是模型能读到「上次绕侧被墙挡住」，下一轮改走另一侧 —— 这就是从开环变成闭环。
+
+### 输出校验与容错 / Validation & resilience
+
+| 层 | 检查 | 失败处理 |
+|---|---|---|
+| 语法 | `JsonUtility` 解析 + 从 Markdown/前后缀中抠出 JSON 对象 | `Fatal` → 降级 `LocalBrain` |
+| 结构 | `action` 必填且在 `allowedActions` 内（大小写不敏感）、`speech` 超长自动截断 | `Repairable` → **带修正提示重试 1 次** |
+| 语义 | `Advance/Flank/FocusFire` 必须指定 `target`，且 target 必须存在于 `enemies`；`Flank/FocusFire` 还要求目标可见 | `Repairable` → 同上 |
+
+- **修复重试**：第二次请求会追加一条 user 消息，说明上次为什么被拒（附可用 action 与可见 target 列表），模型通常一次就能改对。
+- **熔断**：连续 5 次失败后暂停请求 60 秒（`LlmRetryPolicy`），期间全部走本地状态机，避免无效计费与日志刷屏。
+- 校验器、追踪器、重试策略都是**纯 C#**（不依赖 UnityEngine），配套 50 条断言可脱离编辑器运行：
+  `dotnet run --project Tests/AiLogicTests`
+
+### 实测 / Verified
+
+| 场景 | 结果 |
+|---|---|
+| LLM 首轮返回非法 action（`"绕侧"`） | 校验拒绝 → 带修正提示重试 → 第二次成功（`repairAttempts=1, repaired=1`） |
+| 闭环回灌 | 快照中出现真实结果：`[LLM] Advance->player-1 : 推进 7.9m (距 15.2->7.2m, HP 100->100)`，历史滚动 4 条 |
+| 服务端持续 500 | 5 次失败后熔断，6 秒内请求数不再增长，AI 仍用本地状态机正常移动作战 |
 
 **同步与权威 / Authority & sync**
 
@@ -154,6 +192,7 @@ Assets/
 ├── SFX/                    # 游戏音效
 └── source/                 # 武器模型和动画等资源
 docs/media/                 # README 演示截图、GIF 与录屏
+Tests/AiLogicTests/         # 纯 C# 逻辑测试（dotnet run 即可，不依赖 Unity）
 Packages/                   # Unity 包依赖清单
 ProjectSettings/            # Unity 项目设置
 ```

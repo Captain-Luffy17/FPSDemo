@@ -6,28 +6,28 @@ using UnityEngine;
 /// </summary>
 public static class LocalBrain
 {
-    public static AIIntent Decide(int hp, bool hasTarget, bool targetVisible, float targetDistance, string targetId)
+    public static AIIntent Decide(float now, int hp, bool hasTarget, bool targetVisible, float targetDistance, string targetId)
     {
         if (!hasTarget || !targetVisible)
         {
-            return AIIntent.Local(AIAction.Patrol, null);
+            return AIIntent.Local(AIAction.Patrol, null, now);
         }
 
         if (hp <= 35)
         {
-            return AIIntent.Local(AIAction.Retreat, targetId);
+            return AIIntent.Local(AIAction.Retreat, targetId, now);
         }
 
         if (targetDistance > 14f)
         {
-            return AIIntent.Local(AIAction.Advance, targetId);
+            return AIIntent.Local(AIAction.Advance, targetId, now);
         }
 
         if (targetDistance < 5f)
         {
-            return AIIntent.Local(AIAction.Retreat, targetId);
+            return AIIntent.Local(AIAction.Retreat, targetId, now);
         }
 
-        return AIIntent.Local(AIAction.FocusFire, targetId);
+        return AIIntent.Local(AIAction.FocusFire, targetId, now);
     }
 }

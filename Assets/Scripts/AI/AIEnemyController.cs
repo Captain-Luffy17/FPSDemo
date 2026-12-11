@@ -50,6 +50,7 @@ public class AIEnemyController : MonoBehaviourPunCallbacks, IPunObservable, IPun
     private AIState state = AIState.Patrol;
     private AIIntent intent;
     private AIIntent llmIntent;
+    private readonly AIIntentTracker tracker = new AIIntentTracker();
     private Health target;
     private Vector3 spawnPosition;
     private Vector3 wanderTarget;
@@ -175,14 +176,18 @@ public class AIEnemyController : MonoBehaviourPunCallbacks, IPunObservable, IPun
         bool visible = hasTarget && HasLineOfSight(target);
         float distance = hasTarget ? Vector3.Distance(transform.position, target.transform.position) : 999f;
 
-        var local = LocalBrain.Decide(Health, hasTarget, visible, distance, hasTarget ? ActorKey(target) : null);
-        intent = (llmIntent.fromLlm && !llmIntent.IsExpired) ? llmIntent : local;
+        var local = LocalBrain.Decide(Time.time, Health, hasTarget, visible, distance, hasTarget ? ActorKey(target) : null);
+        intent = (llmIntent.fromLlm && !llmIntent.IsExpiredAt(Time.time)) ? llmIntent : local;
 
         if (!string.IsNullOrEmpty(intent.targetId))
         {
             var resolved = FindPlayerByKey(intent.targetId);
             if (resolved != null) target = resolved;
         }
+
+        // 闭环：判定上一段意图的执行结果，并开始追踪本段意图
+        tracker.Tick(Time.time, target != null, distance, Health);
+        tracker.Begin(intent.action.ToString(), intent.targetId, intent.fromLlm, Time.time, distance, Health);
 
         state = MapState(intent.action);
     }
@@ -191,7 +196,7 @@ public class AIEnemyController : MonoBehaviourPunCallbacks, IPunObservable, IPun
     {
         if (target == null && intent.action != AIAction.Patrol)
         {
-            intent = AIIntent.Local(AIAction.Patrol, null);
+            intent = AIIntent.Local(AIAction.Patrol, null, Time.time);
             state = AIState.Patrol;
         }
 
@@ -431,6 +436,7 @@ public class AIEnemyController : MonoBehaviourPunCallbacks, IPunObservable, IPun
             if (healthView != null)
             {
                 healthView.RPC("TakeDamage", RpcTarget.All, damage);
+                tracker.ReportDamage(damage);
             }
             break;
         }
@@ -570,7 +576,11 @@ public class AIEnemyController : MonoBehaviourPunCallbacks, IPunObservable, IPun
         if (newIntent.action == AIAction.None) return;
 
         llmIntent = newIntent;
-        llmIntent.expiresAt = Time.time + 4f;
+        llmIntent.expiresAt = Time.time + AIIntentValidator.LlmIntentTtl;
+
+        float distance = target != null ? Vector3.Distance(transform.position, target.transform.position) : 999f;
+        tracker.Tick(Time.time, target != null, distance, Health);
+        tracker.Begin(newIntent.action.ToString(), newIntent.targetId, true, Time.time, distance, Health);
 
         if (!string.IsNullOrEmpty(newIntent.speech)) ShowSpeech(newIntent.speech);
 
@@ -600,6 +610,8 @@ public class AIEnemyController : MonoBehaviourPunCallbacks, IPunObservable, IPun
             hp = Health,
             state = state.ToString(),
             lastAction = intent.Describe(),
+            lastOutcome = tracker.LastOutcome,
+            history = tracker.History,
             enemies = views.ToArray(),
             covers = AIDirector.Instance != null ? AIDirector.Instance.GetCoverViews(transform.position) : new AICoverView[0],
             allowedActions = new[] { "Patrol", "Advance", "Hold", "Retreat", "Flank", "FocusFire" },
@@ -651,7 +663,7 @@ public class AIEnemyController : MonoBehaviourPunCallbacks, IPunObservable, IPun
 
         nameLabel.text = AiId + "  " + Mathf.Max(0, Health);
 
-        bool llmDriven = IsAuthority && intent.fromLlm && !intent.IsExpired;
+        bool llmDriven = IsAuthority && intent.fromLlm && !intent.IsExpiredAt(Time.time);
         nameLabel.color = llmDriven ? new Color(1f, 0.84f, 0.35f) : Color.white;
     }
 

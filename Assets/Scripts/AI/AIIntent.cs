@@ -1,5 +1,4 @@
 using System;
-using UnityEngine;
 
 public enum AIAction
 {
@@ -21,20 +20,20 @@ public struct AIIntent
     public bool fromLlm;
     public float expiresAt;
 
-    public static AIIntent Local(AIAction action, string targetId)
+    public static AIIntent Local(AIAction action, string targetId, float now, float ttl = 2.5f)
     {
         return new AIIntent
         {
             action = action,
             targetId = targetId,
             fromLlm = false,
-            expiresAt = Time.time + 2.5f,
+            expiresAt = now + ttl,
         };
     }
 
-    public bool IsExpired
+    public bool IsExpiredAt(float now)
     {
-        get { return Time.time > expiresAt; }
+        return now > expiresAt;
     }
 
     public string Describe()
@@ -59,7 +58,10 @@ public class AICoverView
     public float dist;
 }
 
-/// <summary>发给 LLM 的战场快照（保持扁平、字段少，省 token 也更好解析）。</summary>
+/// <summary>
+/// 发给 LLM 的战场快照。除当前状态外，还带上上一轮决策的执行结果（闭环回灌）与近期历史，
+/// 让模型知道自己上一次下过什么命令、产生了什么后果。
+/// </summary>
 [Serializable]
 public class AIContext
 {
@@ -67,6 +69,8 @@ public class AIContext
     public int hp;
     public string state;
     public string lastAction;
+    public string lastOutcome;
+    public string[] history;
     public AIEnemyView[] enemies;
     public AICoverView[] covers;
     public string[] allowedActions;

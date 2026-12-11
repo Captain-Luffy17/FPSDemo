@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    AI 决策核心逻辑的纯 C# 测试（不依赖 UnityEngine）。
+
+    运行方式（仓库根目录）：
+        dotnet run [项目参数] Tests/AiLogicTests
+
+    覆盖：意图校验（结构层 + 语义层）、修复提示、执行结果追踪（闭环）、重试与熔断策略。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AiLogicTests</AssemblyName>
+    <RootNamespace>AiLogicTests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Assets\Scripts\AI\AIIntent.cs" Link="AIIntent.cs" />
+    <Compile Include="..\..\Assets\Scripts\AI\AIIntentTracker.cs" Link="AIIntentTracker.cs" />
+    <Compile Include="..\..\Assets\Scripts\AI\AIIntentValidator.cs" Link="AIIntentValidator.cs" />
+    <Compile Include="..\..\Assets\Scripts\AI\LlmRetryPolicy.cs" Link="LlmRetryPolicy.cs" />
+  </ItemGroup>
+</Project>
